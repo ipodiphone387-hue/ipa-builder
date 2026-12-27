@@ -1,150 +1,198 @@
-<div align="center">
+# FlagFlipper
 
-# 📦 ipa-builder
+FlagFlipper gives you a searchable view of Apple's on-device feature flags. You
+can inspect the flags defined by iOS, see which ones have an override, and force
+an individual flag on or off without disturbing the rest of its domain.
 
-### Build unsigned iOS `.ipa` files in the cloud — no Mac, no $99/year Apple account.
+> [!IMPORTANT]
+> FlagFlipper supports DarkSword's range (**iOS/iPadOS 17.0–18.7.1** and
+> **26.0–26.0.1** on arm64e iPhones and iPads, excluding A19/A19 Pro and M5
+> devices) and adds a Terminus path for **iOS 27.0–27.2.1** (24A/24B builds).
+> Terminus validates the running machine/build against its exact-build
+> kernelcache and bundled profiles, including a local `iPhone18,1` profile for
+> 24B119/24B156. Unsupported layouts fail closed before any kernel write.
 
-*[Leer en español →](README.es.md)*
+This is research software for a device you own and are authorized to test.
+Feature flags are private, undocumented, and sometimes unfinished.
 
-[![GitHub Actions](https://img.shields.io/badge/GitHub%20Actions-2088FF.svg?style=for-the-badge&logo=githubactions&logoColor=white)](.github/workflows/build-ipa.yml)
-[![macOS Runner](https://img.shields.io/badge/macOS%20Runner-000000.svg?style=for-the-badge&logo=apple&logoColor=white)](#-how-it-works)
-[![Expo](https://img.shields.io/badge/Expo%20%2F%20React%20Native-000020.svg?style=for-the-badge&logo=expo&logoColor=white)](#-requirements)
-[![Xcode](https://img.shields.io/badge/xcodebuild-147EFB.svg?style=for-the-badge&logo=xcode&logoColor=white)](#-how-it-works)
-[![License: MIT](https://img.shields.io/badge/License-MIT-3DA639.svg?style=for-the-badge)](LICENSE)
+> [!WARNING]
+> An override can crash an app or system service, and a bad flag
+> can leave the device in a boot loop. Make a current backup and **enable Find My
+> before changing flags**.
+>
+> If a looping device can still connect to Wi-Fi or cellular service, a pending
+> [remote erase through Find My](https://support.apple.com/guide/iphone/erase-a-device-iph21a030ae3/ios)
+> may be received and clear the bad override. This is only a last-chance option,
+> not a guaranteed recovery method. It permanently erases all content and
+> settings, requires the Apple Account password to reactivate the device, and
+> may never reach a device that cannot get online. If it succeeds, it may avoid
+> a computer firmware restore—which installs the latest available OS—and give
+> you a chance to keep the currently installed iOS/iPadOS version.
 
-</div>
+## What it does
 
----
+- Searches flags by name or domain.
+- Shows each flag's declared default and development phase, when available.
+- Distinguishes inherited values from explicit on/off overrides.
+- Lets you **Force On**, **Force Off**, or **Use Default** for one flag at a
+  time.
+- Lets you **Add Flag** to create an override for a domain/flag that is not
+  already in the catalog, with an initial Force On or Force Off value.
+- Preserves unrelated flags and metadata in the same plist.
 
-## The problem
+## How it works
 
-You built an iOS app with Expo or React Native. You want it on your own
-iPhone. Apple's answer: buy a Mac, or pay **$99/year** for a developer
-account — just to install your own app on your own device.
+iOS keeps the definitions and overrides in different places:
 
-Sideloadly and AltStore solve the *signing* half of that for free, using
-your everyday Apple ID. But they still need a compiled `.ipa` to sign, and
-compiling an iOS app has always meant Xcode, which has always meant a Mac.
+|                    | Path                                                   |
+| ------------------ | ------------------------------------------------------ |
+| System definitions | `/System/Library/FeatureFlags/Domain/*.plist`          |
+| Overrides          | `/private/var/preferences/FeatureFlags/Domain/*.plist` |
 
-**`ipa-builder` removes the Mac.** It compiles your `.ipa` on GitHub's free
-macOS runners — no local Xcode, no Apple Developer Program, no signing step
-on your side at all.
+FlagFlipper reads the live system definitions and, after access has been
+prepared, merges in the override directory by domain and flag name. An
+override that no longer appears in a system definition still shows up in the
+app, so it can be removed safely. No build-specific flag catalog is bundled;
+the list always comes from the installed OS.
 
-<div align="center">
+Tapping **Prepare Access** selects the backend for the running OS. On iOS 17
+through 26, FlagFlipper runs the vendored Lara/DarkSword path, loads the
+offsets needed for this build, and escapes the app sandbox. If the offsets are
+not already available, FlagFlipper reads the running kernel cache and resolves
+them locally. On iOS 27, it initializes the vendored Terminus backend (including
+its exact-build kernelcache download, patchfinder, and KASLR resolver), asks
+Terminus to issue read-write sandbox extension tokens for `/` and
+`/private/var`, tears the kernel session down immediately, and consumes the
+tokens. Issued tokens are cached for the current boot so later launches do not
+run the kernel exploit again. The app must not be attached to a debugger during
+this step.
 
-| Without ipa-builder | With ipa-builder |
-|---|---|
-| 🖥️ Own or rent a Mac | ☁️ GitHub Actions macOS runner |
-| 💳 $99/year Apple Developer account | 🆓 Free Apple ID (via Sideloadly/AltStore) |
-| 🛠️ Install & configure Xcode | ⚡ `gh workflow run` and wait ~10-15 min |
+### Writing an override
 
-</div>
+FlagFlipper changes only the selected flag's `Enabled` field. **Use Default**
+removes that field instead of writing a guessed value. Any other fields in the
+flag—and every other entry in the domain—are left intact.
 
----
+Writes are guarded against stale data and partial updates. Before replacing a
+domain plist, the app checks that it still matches the last refresh, validates
+its contents, writes a complete replacement beside it, preserves its mode and
+owner, and atomically renames the new file into place. It then syncs the
+directory and reads the file back for verification.
 
-## ⚙️ How it works
+The preferences directories only change ownership for the duration of a write.
+FlagFlipper saves the original UID and GID in an on-device receipt first. If the
+app is interrupted before ownership is restored, it blocks further changes and
+offers **Repair Directory Ownership**.
 
-The whole pipeline is one `workflow_dispatch` job — you trigger it, it checks
-out *your* app in a separate repo, builds it unsigned, and hands you back an
-artifact.
+## Build and install
 
-```mermaid
-flowchart LR
-    A["👤 You\ngh workflow run"] --> B["🔀 GitHub Actions\nworkflow_dispatch"]
-    B --> C["📥 Checkout target repo\n(cross-repo token)"]
-    C --> D["🍎 macOS runner\nselect Xcode"]
-    D --> E["📦 npm install\nexpo prebuild\npod install"]
-    E --> F["🔨 xcodebuild\nCODE_SIGNING_ALLOWED=NO"]
-    F --> G["🗜️ Package .ipa\n(unsigned)"]
-    G --> H["⬆️ Upload artifact\n14-day retention"]
-    H --> I["📲 Sideloadly / AltStore\nsigns with your free Apple ID"]
-    I --> J["✅ On your iPhone"]
+You will need:
 
-    style A fill:#1f2937,stroke:#4b5563,color:#fff
-    style B fill:#2088FF,stroke:#0969da,color:#fff
-    style D fill:#000000,stroke:#4b5563,color:#fff
-    style F fill:#147EFB,stroke:#0969da,color:#fff
-    style I fill:#3DA639,stroke:#2c7a2c,color:#fff
-    style J fill:#1f2937,stroke:#4b5563,color:#fff
+- an arm64e iPhone or iPad on iOS/iPadOS 17.0–18.7.1 or 26.0–26.0.1 (excluding
+  A19/A19 Pro and M5 devices), or a supported 24A/24B Terminus target on
+  iOS/iPadOS 27.0–27.2.1;
+- a Mac with an Xcode version that supports iOS 18; and
+- an Apple development team, or another appropriate way to sign and install
+  the app.
+
+The Xcode project is checked in. Open it directly:
+
+```sh
+git clone <repository-url>
+cd FlagFlipper
+open FlagFlipper.xcodeproj
 ```
 
-Every build step runs the real toolchain — `npx expo prebuild`, CocoaPods,
-`xcodebuild` with code signing explicitly disabled — so what comes out is a
-genuine unsigned build artifact, not a workaround. The full job definition
-is one readable file: [`.github/workflows/build-ipa.yml`](.github/workflows/build-ipa.yml).
+Select the **FlagFlipper** target, choose your team under **Signing &
+Capabilities**, and set a bundle identifier available to that team. Keep the
+architecture set to `arm64e`, select the physical device, then build and
+install.
 
----
+Once the app is installed, stop the Xcode debugging session and launch it from
+the device. **Prepare Access** deliberately refuses to run while a debugger is
+attached.
 
-## 📋 Requirements
+The project is generated from `project.yml`. If you change that file, install
+[XcodeGen](https://github.com/yonaskolb/XcodeGen) and regenerate the project:
 
-- A GitHub account with the [`gh` CLI](https://cli.github.com/) installed and authenticated (`gh auth login`).
-- An Expo/React Native project in a GitHub repo (yours or one you have access to), with `app.json` configured (`ios.bundleIdentifier` set).
-- Fork this repo (or copy it) to your own account.
-
-## 🔑 One-time setup
-
-The workflow needs permission to read the repo you want to build (even if
-private) using its own token — the default `GITHUB_TOKEN` only has access to
-the repo the workflow itself lives in.
-
-1. Go to [github.com/settings/tokens?type=beta](https://github.com/settings/tokens?type=beta) → **Generate new token** (fine-grained).
-2. Name it, e.g. `ipa-builder-checkout`.
-3. Under **Repository access** → **Only select repositories**, check the repos you want to build.
-4. Under **Permissions → Repository permissions**, set **Contents: Read-only**. Nothing else needed.
-5. Generate the token and copy it (shown once).
-6. In your terminal, inside your copy of this repo:
-
-   ```bash
-   gh secret set CROSS_REPO_TOKEN --repo YOUR-USERNAME/ipa-builder
-   ```
-
-## 🚀 Usage
-
-```bash
-gh workflow run build-ipa.yml --repo YOUR-USERNAME/ipa-builder \
-  -f repo=YOUR-USERNAME/your-app \
-  -f ref=main \
-  -f app_dir=. \
-  -f ipa_name=my-app-unsigned
+```sh
+xcodegen generate
 ```
 
-| Input | Meaning |
-|---|---|
-| `repo` | `owner/name` of the repo containing the app you want to build |
-| `ref` | Branch, tag, or commit (defaults to `main`) |
-| `app_dir` | Folder with `package.json`/`app.json` (`.` if repo root) |
-| `ipa_name` | Name for the resulting `.ipa` |
+Signing is disabled in the project definition, so you will need to reapply your
+local signing settings after regeneration.
 
-Prefer clicking? Go to the **Actions** tab of your copy of this repo →
-**Build unsigned iOS IPA** → **Run workflow**, and fill in the same fields.
+## Using the app
 
-When it finishes (~10-15 min), open that run → **Artifacts** → download the `.ipa`.
+1. Open FlagFlipper and tap **Prepare Access**.
+2. Wait for **Access ready**.
+3. Find a flag by browsing or searching for its name or domain.
+4. Open its menu and choose **Force On**, **Force Off**, or **Use Default**.
+5. Restart the affected app or service. Some flags do not take effect until the
+   device is restarted.
 
-## 💡 Good to know
+The value shown as **Definition** comes from the system plist. It is not a live
+reading of the feature's effective state. **Unspecified** simply means that the
+definition has no boolean `Enabled` key. Some Apple components also define
+flags entirely in code; those cannot be discovered from the domain plists and
+will not appear here.
 
-| | |
-|---|---|
-| **Not signed by Apple** | Intentional — Sideloadly/AltStore sign it with your free Apple ID at install time |
-| **7-day expiry** | Free Apple signatures stop working after 7 days unless refreshed via Sideloadly/AltServer |
-| **macOS runner cost** | Counts 10× against your GitHub Actions free-tier minutes |
-| **Artifact TTL** | Downloads expire after 14 days (GitHub Actions limit) |
-| **Access errors** | If `Checkout target project` fails with a permissions error, the token doesn't have access to that repo |
+## Compatibility notes
 
----
+The compatibility gate mirrors the range published by the
+[pinned Lara release](https://github.com/rooootdev/lara/blob/879e3fae0822776d1f75f91d9f2d1aee505f339e/README.md).
+Lara describes iOS 16.x as experimental: DarkSword may affect those versions,
+but the required offsets are not generally supported. For that reason
+FlagFlipper does not enable iOS 16.x. Lara also notes that results can vary on
+M-series iPads.
 
-## 🤝 Contributing
+### iOS 27 Terminus notes
 
-Open source and open to contributions — bug reports, feature ideas, or pull requests. Open an issue or PR any time.
+- Terminus only admits iOS 27.0–27.2.1 / 24A–24B builds and validates the exact
+  machine/build geometry against the downloaded kernelcache. Unlisted or
+  unrecognized layouts fail closed before any kernel write.
+- The ANE parser bug is fixed in iOS 27.3 beta 1, so iOS 27.3 and later are not
+  admitted.
+- The first preparation on a build may download its exact kernelcache from
+  Apple's firmware CDN and resolve KASLR, which can take a minute.
+- Sandbox access uses Terminus's zero-carrier sandbox-token path rather than
+  patching live sandbox records, and the Terminus KRW session is deinitialized
+  immediately afterwards. Tokens are cached per boot in the app's Documents
+  directory.
+- Changing a flag that requires directory ownership changes temporarily
+  reinitializes Terminus, brackets the APFS ownership operation with an
+  acknowledged bulk session where supported, and tears the session down again.
+  A same-boot marker left by an interrupted bulk session makes the next attempt
+  refuse until reboot.
+- The vendored Terminus sources, licenses, and local changes are documented in
+  `Vendor/Terminus/VENDORED.md`.
 
-## 📄 License
+## Repository layout
 
-MIT — use, modify, and share freely. See [LICENSE](LICENSE).
+```text
+App/                    SwiftUI app, guarded storage layer, and Terminus bridge
+Vendor/Lara/            Pinned DarkSword/Lara access sources, headers, libraries
+Vendor/Terminus/        Vendored Terminus KRW/KASLR backend and templates
+project.yml             XcodeGen project definition
+FlagFlipper.xcodeproj/  Generated Xcode project
+```
 
----
+## License
 
-<div align="center">
+FlagFlipper is available under the [GNU Affero General Public License
+v3.0](LICENSE).
 
-Built by [**@adro0303**](https://github.com/adro0303) — software/AI developer who got tired of paying Apple to test his own apps.
-More projects → [github.com/adro0303](https://github.com/adro0303)
+The access components in `Vendor/Lara` come from
+[rooootdev/lara](https://github.com/rooootdev/lara), pinned to commit
+`879e3fae0822776d1f75f91d9f2d1aee505f339e`. They are also distributed under
+the AGPL-3.0. See [`Vendor/Lara/README.md`](Vendor/Lara/README.md) for the local
+changes and checksums of the bundled libraries.
 
-</div>
+The iOS 27 access components in `Vendor/Terminus` come from Terminus and the
+enhanced Terminus integration in
+[34306/FilzaJailed27](https://github.com/34306/FilzaJailed27) (patchfinder,
+dynamic profiles, MTE-aware handling, and zero-only sandbox tokens), licensed
+under GPL-3.0 with exceptions, together with its MIT-licensed
+`libgrabkernel2` and `partial` dependencies. See
+[`Vendor/Terminus/VENDORED.md`](Vendor/Terminus/VENDORED.md) and
+[`Vendor/Terminus/LICENSE.txt`](Vendor/Terminus/LICENSE.txt).
